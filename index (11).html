@@ -1,0 +1,1766 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>VidSlice — нарезка видео</title>
+<style>
+  :root {
+    --bg:       #0e0f13;
+    --surface:  #161820;
+    --border:   #272a35;
+    --accent:   #5b7fff;
+    --accent2:  #a78bfa;
+    --text:     #e8eaf0;
+    --muted:    #6b7280;
+    --danger:   #f87171;
+    --success:  #34d399;
+    --radius:   10px;
+    --mono:     'JetBrains Mono', 'Fira Mono', monospace;
+    --sans:     'Inter', system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #f0f2f8; --surface: #ffffff; --border: #d1d5db;
+      --text: #111318; --muted: #6b7280;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 15px; line-height: 1.6; }
+
+  /* ── Layout ── */
+  body { display: flex; flex-direction: column; min-height: 100%; padding: env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0); }
+  header { display: flex; align-items: center; gap: 12px; padding: 18px 28px; border-bottom: 1px solid var(--border); }
+  header svg { flex-shrink: 0; }
+  #reset-btn { margin-left: auto; position: relative; z-index: 201; padding: 8px 14px; border-radius: var(--radius); border: 1px solid var(--accent); background: transparent; color: var(--accent); font-size: .82rem; cursor: pointer; white-space: nowrap; }
+  header h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: -.01em; }
+  header .sub { font-size: .8rem; color: var(--muted); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 360px; gap: 0; overflow: hidden; }
+
+  /* ── Drop zone ── */
+  #drop-area {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; height: 100%; min-height: 340px; padding: 40px;
+    border-right: 1px solid var(--border); position: relative; overflow: hidden;
+  }
+  #drop-area.has-video { justify-content: flex-start; align-items: stretch; gap: 0; padding: 0; }
+  #drop-placeholder { display: flex; flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
+  #drop-placeholder svg { opacity: .4; }
+  #drop-placeholder p { color: var(--muted); font-size: .9rem; text-align: center; }
+  #drop-placeholder strong { color: var(--text); }
+  #pick-btn { pointer-events: auto; }
+  #file-input { display: none; }
+  #pick-btn {
+    padding: 9px 22px; border-radius: var(--radius); border: 1px solid var(--accent);
+    background: transparent; color: var(--accent); font-size: .85rem; cursor: pointer; transition: background .15s;
+  }
+  #pick-btn:hover { background: rgba(91,127,255,.12); }
+
+  /* ── Video player ── */
+  #video-wrap { position: relative; background: #000; }
+  video { width: 100%; display: block; max-height: 55vh; object-fit: contain; }
+  #timeline-wrap { padding: 12px 16px 0; border-bottom: 1px solid var(--border); }
+  #video-info { display: flex; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: .78rem; color: var(--muted); }
+  #video-info span b { color: var(--text); }
+
+  /* ── Timeline bar ── */
+  #timeline {
+    position: relative; height: 36px; border-radius: 6px; background: var(--border);
+    cursor: crosshair; user-select: none; overflow: visible;
+  }
+  #tl-progress { position: absolute; top: 0; left: 0; height: 100%; background: rgba(91,127,255,.18); border-radius: 6px; pointer-events: none; }
+  #tl-head { position: absolute; top: -4px; width: 3px; height: calc(100% + 8px); background: var(--accent); border-radius: 2px; pointer-events: none; transform: translateX(-50%); }
+  .tl-seg {
+    position: absolute; top: 4px; height: calc(100% - 8px); border-radius: 4px;
+    background: rgba(167,139,250,.35); border: 1px solid var(--accent2);
+    pointer-events: none; transition: background .1s;
+  }
+  .tl-seg.active { background: rgba(167,139,250,.55); }
+  #tl-time { font-family: var(--mono); font-size: .72rem; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; padding-bottom: 8px; }
+
+  /* ── Sidebar ── */
+  #sidebar { display: flex; flex-direction: column; overflow: hidden; }
+  #sidebar-top { padding: 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  #sidebar-top h2 { font-size: .9rem; font-weight: 600; }
+  #add-seg-btn {
+    display: flex; align-items: center; gap: 5px;
+    padding: 6px 12px; border-radius: var(--radius); border: none;
+    background: var(--accent); color: #fff; font-size: .8rem; cursor: pointer; transition: opacity .15s;
+  }
+  #add-seg-btn:hover { opacity: .85; }
+  #add-seg-btn:disabled { opacity: .4; cursor: default; }
+  #text-seg { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  #text-seg textarea {
+    width: 100%; min-height: 76px; resize: vertical; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; outline: none;
+    font-family: var(--mono); font-size: .78rem; line-height: 1.4;
+  }
+  #text-seg textarea:focus { border-color: var(--accent); }
+  #text-seg-btn {
+    align-self: flex-end; padding: 5px 12px; border-radius: var(--radius); border: 1px solid var(--accent);
+    background: transparent; color: var(--accent); font-size: .78rem; cursor: pointer;
+  }
+  #text-seg-btn:disabled { opacity: .4; cursor: default; }
+  #segments-list { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  #segments-list:empty::after { content: 'Нет сегментов. Нажми + или выдели область на таймлайне.'; color: var(--muted); font-size: .8rem; display: block; text-align: center; padding: 24px 8px; }
+
+  /* ── Segment card ── */
+  .seg-card {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--surface); padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+    animation: fadeIn .15s ease;
+  }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .seg-card.selected { border-color: var(--accent2); }
+  .seg-card-header { display: flex; align-items: center; gap: 6px; }
+  .seg-num { font-size: .7rem; font-weight: 700; color: var(--muted); background: var(--border); border-radius: 4px; padding: 2px 7px; }
+  .seg-name-input {
+    flex: 1; background: transparent; border: none; outline: none; color: var(--text);
+    font-size: .82rem; font-family: var(--sans);
+  }
+  .seg-name-input::placeholder { color: var(--muted); }
+  .seg-del { background: none; border: none; cursor: pointer; color: var(--muted); line-height: 1; padding: 2px; border-radius: 4px; transition: color .12s; }
+  .seg-del:hover { color: var(--danger); }
+  .seg-times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .time-field { display: flex; flex-direction: column; gap: 3px; }
+  .time-field label { font-size: .68rem; color: var(--muted); }
+  .time-field input {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 8px; color: var(--text); font-family: var(--mono); font-size: .82rem;
+    outline: none; transition: border-color .12s;
+    width: 100%;
+  }
+  .time-field input:focus { border-color: var(--accent); }
+  .time-field input.err { border-color: var(--danger); }
+  .seg-dur { font-size: .72rem; color: var(--muted); font-family: var(--mono); }
+
+  /* ── Bottom actions ── */
+  #actions { padding: 14px 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+  #cut-btn {
+    padding: 11px; border-radius: var(--radius); border: none;
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff;
+    font-size: .88rem; font-weight: 600; cursor: pointer; transition: opacity .15s, transform .1s;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  #cut-btn:hover:not(:disabled) { opacity: .9; transform: translateY(-1px); }
+  #cut-btn:disabled { opacity: .45; cursor: default; transform: none; }
+  #status { font-size: .78rem; color: var(--muted); text-align: center; min-height: 1.2em; }
+
+  /* ── Progress bar ── */
+  #prog-wrap { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; display: none; }
+  #prog-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
+
+  /* ── Results ── */
+  #results { display: none; flex-direction: column; gap: 0; }
+  #results-header { padding: 14px 16px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  #results-header h3 { font-size: .9rem; font-weight: 600; }
+  #dl-all-btn, #bn-btn, #zip-btn, #own-btn {
+    padding: 6px 13px; border-radius: var(--radius); border: 1px solid var(--accent);
+    background: transparent; color: var(--accent); font-size: .78rem; cursor: pointer;
+  }
+  #dl-all-btn:hover, #bn-btn:hover, #zip-btn:hover, #own-btn:hover { background: rgba(91,127,255,.12); }
+  #results-list { overflow-y: auto; max-height: 220px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .result-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+    animation: fadeIn .15s ease;
+  }
+  .result-name { font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .result-size { font-size: .72rem; color: var(--muted); font-family: var(--mono); }
+  .dl-btn {
+    padding: 4px 10px; border-radius: 6px; border: none; background: var(--success);
+    color: #0a2010; font-size: .75rem; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+
+  .tabs { display: flex; gap: 6px; }
+  .tab-btn { padding: 6px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: .82rem; cursor: pointer; }
+  .tab-btn.on { background: var(--surface); color: var(--text); border-color: var(--accent); }
+  body.tab-banners #text-seg, body.tab-banners #segments-list, body.tab-banners #actions, body.tab-banners #add-seg-btn { display: none !important; }
+  body.tab-banners #results { display: flex; }
+  #results-list:empty::after { content: 'Сначала нарежь видео — части появятся здесь.'; color: var(--muted); font-size: .8rem; text-align: center; padding: 16px 8px; display: block; }
+  #bn-hint, #bn-status { font-size: .75rem; color: var(--muted); padding: 0 16px 8px; }
+  #bn-status:empty { display: none; }
+  #bn-opt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .8rem; padding: 0 16px 8px; }
+  #bn-first { width: 72px; padding: 4px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+
+  /* ── Toast ── */
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(300%); visibility: hidden;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 20px; font-size: .82rem; color: var(--text);
+    transition: transform .25s ease; pointer-events: none; z-index: 100; width: max-content; max-width: calc(100vw - 32px); text-align: center;
+  }
+  #toast.show { transform: translateX(-50%) translateY(0); visibility: visible; }
+  #toast.err { border-color: var(--danger); color: var(--danger); }
+
+  /* ── Loading overlay ── */
+  #ffmpeg-loading {
+    position: fixed; inset: 0; background: rgba(14,15,19,.85); display: flex;
+    flex-direction: column; align-items: center; justify-content: center; gap: 14px; z-index: 200;
+  }
+  #ffmpeg-loading.hidden { display: none; }
+  .spinner { width: 36px; height: 36px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #ffmpeg-loading p { color: var(--muted); font-size: .85rem; }
+
+  /* ── Drag highlight ── */
+  body.dragging-over #drop-area:not(.has-video)::after {
+    content: ''; position: absolute; inset: 0; border: 2px dashed var(--accent);
+    border-radius: 8px; pointer-events: none; background: rgba(91,127,255,.06);
+  }
+
+  /* ── Responsive ── */
+  @media (max-width: 720px) {
+    /* на телефоне скроллится вся страница, а кнопка «Нарезать» прилипает к низу экрана */
+    html, body { height: auto; }
+    body { min-height: 100dvh; }
+    main { display: block; overflow: visible; }
+    #drop-area { height: auto; border-right: none; border-bottom: 1px solid var(--border); min-height: 220px; }
+    #sidebar { display: flex; flex-direction: column; overflow: visible; max-height: none; }
+    #segments-list { flex: none; overflow: visible; order: 1; }
+    #results { order: 2; }
+    #results-list { max-height: none; overflow: visible; }
+    /* панель с кнопкой «Нарезать» прибита к экрану (fixed — надёжнее sticky на телефонах) */
+    body { padding-bottom: var(--actions-h, 170px); }
+    #actions {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+      background: var(--bg); box-shadow: 0 -6px 16px rgba(0,0,0,.18);
+      padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+      gap: 6px;
+    }
+    #toast { bottom: calc(var(--actions-h, 170px) + 12px); }
+    #cut-btn { padding: 14px; font-size: 1rem; }
+  }
+
+  /* ── Scrubbing cursor ── */
+  #timeline:active { cursor: ew-resize; }
+</style>
+</head>
+<body>
+
+<header>
+  <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+    <rect width="28" height="28" rx="7" fill="url(#hg)"/>
+    <path d="M8 20V8l5 4 5-4v12l-5-4-5 4Z" fill="#fff" fill-opacity=".9"/>
+    <defs><linearGradient id="hg" x1="0" y1="0" x2="28" y2="28"><stop stop-color="#5b7fff"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+  </svg>
+  <div>
+    <h1>VidSlice</h1>
+    <div class="sub">нарезка видео прямо в браузере</div>
+  </div>
+  <button id="reset-btn" type="button">Новое видео</button>
+</header>
+
+<main>
+  <!-- Left: drop / player -->
+  <div id="drop-area">
+    <div id="drop-placeholder">
+      <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+        <rect x="4" y="12" width="48" height="32" rx="5" stroke="currentColor" stroke-width="2" opacity=".5"/>
+        <path d="M23 22l10 6-10 6V22Z" fill="currentColor" opacity=".5"/>
+        <path d="M28 44v6M20 50h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".35"/>
+      </svg>
+      <p><strong>Перетащи видео сюда</strong><br>или выбери файл</p>
+      <button id="pick-btn">Выбрать файл</button>
+      <input type="file" id="file-input" accept="video/*" />
+    </div>
+
+    <div id="video-wrap" style="display:none">
+      <video id="video" controls preload="metadata"></video>
+    </div>
+
+    <div id="video-info" style="display:none">
+      <span><b id="vi-name">—</b></span>
+      <span>Длина: <b id="vi-dur">—</b></span>
+      <span>Размер: <b id="vi-size">—</b></span>
+    </div>
+
+    <div id="timeline-wrap" style="display:none">
+      <div id="timeline">
+        <div id="tl-progress"></div>
+        <div id="tl-head" style="left:0"></div>
+      </div>
+      <div id="tl-time"><span id="tl-cur">0:00</span><span id="tl-total">0:00</span></div>
+    </div>
+  </div>
+
+  <!-- Right: sidebar -->
+  <div id="sidebar">
+    <div id="sidebar-top">
+      <div class="tabs"><button class="tab-btn on" data-tab="segments">Сегменты</button><button class="tab-btn" data-tab="banners">Баннеры</button></div>
+      <button id="add-seg-btn" disabled>
+        <svg width="13" height="13" viewBox="0 0 13 13"><path d="M6.5 1v11M1 6.5h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Добавить
+      </button>
+    </div>
+
+    <div id="text-seg">
+      <textarea id="text-seg-input" placeholder="По одному сегменту в строке:&#10;1 часть — 0:00–2:51&#10;0:10-0:30 Интро&#10;05:14–07:13 — 3 часть"></textarea>
+      <button id="text-seg-btn" disabled>Создать из текста</button>
+    </div>
+
+    <div id="segments-list"></div>
+
+    <div id="actions">
+      <div id="prog-wrap"><div id="prog-bar"></div></div>
+      <div id="status">Загрузи видео и добавь сегменты</div>
+      <label id="tt-opt" style="display:flex;align-items:center;gap:8px;font-size:.82rem;color:var(--muted)">
+        <input type="checkbox" id="tt-mode" checked style="width:18px;height:18px;accent-color:var(--accent)">
+        Формат TikTok 9:16 (1080×1920, чёрные поля сверху и снизу)
+      </label>
+      <button id="cut-btn" disabled>
+        <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 2l12 12M2 14l5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="13" cy="3" r="2" stroke="currentColor" stroke-width="1.5"/><circle cx="13" cy="13" r="2" stroke="currentColor" stroke-width="1.5"/></svg>
+        Нарезать
+      </button>
+    </div>
+
+    <div id="results">
+      <div id="results-header">
+        <h3>Результаты</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button id="own-btn">+ Своё видео</button><button id="bn-btn">+ Баннер</button><button id="dl-all-btn">⬇ Скачать всё</button><button id="zip-btn">ZIP</button></div>
+        <input type="file" id="own-input" accept="video/*" multiple style="display:none">
+        <input type="file" id="bn-input" accept="video/*" style="display:none">
+      </div>
+      <label id="bn-opt">Первый показ баннера на секунде <input type="number" id="bn-first" min="1" step="1" value="59" inputmode="numeric"></label>
+      <div id="bn-hint">Баннер — MP4 на однотонном фоне (лучше зелёном): фон вырезается, сам баннер стоит там же и того же размера, что в исходном ролике. В указанный момент каждой части и дальше каждые 59 с видео замирает, играет баннер, потом видео продолжается.</div>
+      <div id="bn-status"></div>
+      <div id="results-list"></div>
+    </div>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+
+// ── State ──────────────────────────────────────────────────────────────────
+let videoFile = null;
+let videoDuration = 0;
+let segments = [];        // [{id, name, start, end}]
+let selectedSeg = null;
+let tlDragging = false;
+let tlDragMode = null;
+let tlRangeStart = null;
+let results = [];         // [{name, url, size}]
+let currentVideoUrl = null;
+
+// ── MP4 remuxer (нарезка без перекодирования, без FFmpeg и без WASM) ───────
+// Читает только moov (метаданные), сами данные берёт срезами файла (Blob.slice),
+// поэтому не требует много памяти — работает на телефонах.
+const _enc = s => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
+function mkbox(type, parts) {
+  let len = 8; for (const p of parts) len += p.length;
+  const out = new Uint8Array(len);
+  new DataView(out.buffer).setUint32(0, len);
+  out.set(_enc(type), 4);
+  let o = 8; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function u32arr(arr, signed) {
+  const o = new Uint8Array(arr.length * 4), dv = new DataView(o.buffer);
+  arr.forEach((v, i) => signed ? dv.setInt32(i * 4, v) : dv.setUint32(i * 4, v >>> 0));
+  return o;
+}
+function parseBoxes(u8, start, end) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const list = []; let p = start;
+  while (p + 8 <= end) {
+    let size = dv.getUint32(p), hdr = 8;
+    const type = String.fromCharCode(u8[p+4], u8[p+5], u8[p+6], u8[p+7]);
+    if (size === 1) { size = dv.getUint32(p + 8) * 4294967296 + dv.getUint32(p + 12); hdr = 16; }
+    else if (size === 0) size = end - p;
+    if (size < hdr) break;
+    list.push({ type, start: p, end: Math.min(p + size, end), body: p + hdr });
+    p += size;
+  }
+  return list;
+}
+const kid = (u8, box, type) => parseBoxes(u8, box.body, box.end).find(b => b.type === type);
+
+async function loadMp4Info(file) {
+  if (file._mp4info) return file._mp4info;
+  let pos = 0, moovBox = null, ftyp = null;
+  while (pos + 8 <= file.size) {
+    const h = new Uint8Array(await file.slice(pos, pos + 16).arrayBuffer());
+    const dv = new DataView(h.buffer);
+    let size = dv.getUint32(0), hdr = 8;
+    const type = String.fromCharCode(h[4], h[5], h[6], h[7]);
+    if (size === 1) { size = dv.getUint32(8) * 4294967296 + dv.getUint32(12); hdr = 16; }
+    else if (size === 0) size = file.size - pos;
+    if (size < hdr) break;
+    if (type === 'ftyp') ftyp = new Uint8Array(await file.slice(pos, pos + size).arrayBuffer());
+    if (type === 'moov') moovBox = new Uint8Array(await file.slice(pos, pos + size).arrayBuffer());
+    if (type === 'moof') throw new Error('фрагментированный MP4 (fMP4) не поддерживается');
+    pos += size;
+  }
+  if (!moovBox) throw new Error('это не MP4/MOV или файл повреждён (нет блока moov). Поддерживаются MP4, M4V, MOV');
+  const u8 = moovBox;
+  const moov = parseBoxes(u8, 0, u8.length)[0];
+  const dv = new DataView(u8.buffer);
+  if (kid(u8, moov, 'mvex')) throw new Error('фрагментированный MP4 (fMP4) не поддерживается');
+  const mvhd = kid(u8, moov, 'mvhd');
+  const mv1 = u8[mvhd.body] === 1;
+  const mvTimescale = dv.getUint32(mvhd.body + (mv1 ? 20 : 12));
+  const tracks = [];
+  for (const trak of parseBoxes(u8, moov.body, moov.end).filter(b => b.type === 'trak')) {
+    const mdia = kid(u8, trak, 'mdia'); if (!mdia) continue;
+    const hdlr = kid(u8, mdia, 'hdlr');
+    const handler = String.fromCharCode(...u8.slice(hdlr.body + 8, hdlr.body + 12));
+    if (handler !== 'vide' && handler !== 'soun') continue;
+    const mdhd = kid(u8, mdia, 'mdhd');
+    const md1 = u8[mdhd.body] === 1;
+    const timescale = dv.getUint32(mdhd.body + (md1 ? 20 : 12));
+    const minf = kid(u8, mdia, 'minf'), stbl = kid(u8, minf, 'stbl');
+    const get = t => kid(u8, stbl, t);
+    // sizes
+    const stsz = get('stsz'), uni = dv.getUint32(stsz.body + 4), n = dv.getUint32(stsz.body + 8);
+    const size = new Array(n);
+    for (let i = 0; i < n; i++) size[i] = uni ? uni : dv.getUint32(stsz.body + 12 + i * 4);
+    // durations / dts
+    const stts = get('stts'), sn = dv.getUint32(stts.body + 4);
+    const dur = new Array(n), dts = new Array(n); let k = 0, t = 0;
+    for (let e = 0; e < sn; e++) {
+      const c = dv.getUint32(stts.body + 8 + e * 8), d = dv.getUint32(stts.body + 12 + e * 8);
+      for (let j = 0; j < c && k < n; j++, k++) { dur[k] = d; dts[k] = t; t += d; }
+    }
+    // composition offsets
+    const ctts = get('ctts'); const cto = new Array(n).fill(0);
+    if (ctts) {
+      const cn = dv.getUint32(ctts.body + 4); k = 0;
+      for (let e = 0; e < cn; e++) {
+        const c = dv.getUint32(ctts.body + 8 + e * 8), o = dv.getInt32(ctts.body + 12 + e * 8);
+        for (let j = 0; j < c && k < n; j++, k++) cto[k] = o;
+      }
+    }
+    // sync samples
+    const stss = get('stss'); let sync = null;
+    if (stss) {
+      sync = new Uint8Array(n); const m = dv.getUint32(stss.body + 4);
+      for (let i = 0; i < m; i++) sync[dv.getUint32(stss.body + 8 + i * 4) - 1] = 1;
+    }
+    // file offsets
+    const stco = get('stco') || get('co64'), is64 = stco.type === 'co64';
+    const nc = dv.getUint32(stco.body + 4);
+    const stsc = get('stsc'), en = dv.getUint32(stsc.body + 4);
+    const runs = [];
+    for (let e = 0; e < en; e++) runs.push([dv.getUint32(stsc.body + 8 + e * 12), dv.getUint32(stsc.body + 12 + e * 12)]);
+    const pos = new Array(n); let si = 0, r = 0;
+    for (let c = 0; c < nc; c++) {
+      while (r + 1 < runs.length && runs[r + 1][0] <= c + 1) r++;
+      let off = is64 ? dv.getUint32(stco.body + 8 + c * 8) * 4294967296 + dv.getUint32(stco.body + 12 + c * 8)
+                     : dv.getUint32(stco.body + 8 + c * 4);
+      for (let j = 0; j < runs[r][1] && si < n; j++, si++) { pos[si] = off; off += size[si]; }
+    }
+    // original edit list start
+    let m0 = 0;
+    const edts = kid(u8, trak, 'edts'), elst = edts && kid(u8, edts, 'elst');
+    if (elst) {
+      const v1 = u8[elst.body] === 1, cnt = dv.getUint32(elst.body + 4);
+      let p = elst.body + 8;
+      for (let e = 0; e < cnt; e++) {
+        let mt;
+        if (v1) { mt = dv.getInt32(p + 8) * 4294967296 + dv.getUint32(p + 12); p += 20; }
+        else { mt = dv.getInt32(p + 4); p += 12; }
+        if (mt >= 0) { m0 = mt; break; }
+      }
+    }
+    tracks.push({ trak, handler, timescale, size, dur, dts, cto, sync, pos, m0,
+                  hasCtts: !!ctts, cttsVer: ctts ? u8[ctts.body] : 0, hasStss: !!stss });
+  }
+  if (!tracks.length) throw new Error('в файле нет видео/аудио дорожек');
+  return (file._mp4info = { u8, moov, mvhd, mv1, mvTimescale, tracks, ftyp });
+}
+
+function cutTrack(t, start, end) {
+  const n = t.size.length, X = start * t.timescale, Y = end * t.timescale;
+  let s = 0;
+  for (let i = 0; i < n; i++) { if (t.dts[i] <= X) s = i; else break; }
+  if (t.sync) while (s > 0 && !t.sync[s]) s--;
+  let e = s;
+  while (e < n && t.dts[e] < Y) e++;
+  if (e <= s) e = Math.min(s + 1, n);
+  return { s, e };
+}
+
+function runsOf(arr, s, e, mapper) {           // [[count,value],...]
+  const out = [];
+  for (let i = s; i < e; i++) {
+    const v = mapper(i);
+    if (out.length && out[out.length - 1][1] === v) out[out.length - 1][0]++;
+    else out.push([1, v]);
+  }
+  return out;
+}
+
+// Дорожка-копия исходной (без перекодирования) — обычно звук
+function makeCopyTrack(info, file, t, start, end, segDurMv) {
+  const { u8 } = info;
+  const { s, e } = cutTrack(t, start, end);
+  const N = e - s;
+  const ranges = []; let cur = null, len = 0;
+  for (let i = s; i < e; i++) {
+    const p = t.pos[i], sz = t.size[i];
+    if (cur && cur.end === p) cur.end += sz; else { cur = { start: p, end: p + sz }; ranges.push(cur); }
+    len += sz;
+  }
+  const parts = ranges.map(r => file.slice(r.start, r.end));
+  const buildTrak = (dataOffset) => {
+    const trakBox = t.trak;
+    const mdia = kid(u8, trakBox, 'mdia'), minf = kid(u8, mdia, 'minf'), stbl = kid(u8, minf, 'stbl');
+    const copy = b => u8.slice(b.start, b.end);
+    const sttsRuns = runsOf(null, s, e, i => t.dur[i]);
+    const stblParts = [copy(kid(u8, stbl, 'stsd')), mkbox('stts', [u32arr([0, sttsRuns.length]), u32arr(sttsRuns.flat())])];
+    if (t.hasCtts) {
+      const cr = runsOf(null, s, e, i => t.cto[i]);
+      const body = new Uint8Array(8 + cr.length * 8), d = new DataView(body.buffer);
+      d.setUint8(0, t.cttsVer); d.setUint32(4, cr.length);
+      cr.forEach((r, i) => { d.setUint32(8 + i * 8, r[0]); d.setInt32(12 + i * 8, r[1]); });
+      stblParts.push(mkbox('ctts', [body]));
+    }
+    if (t.hasStss) {
+      const ids = []; for (let i = s; i < e; i++) if (t.sync[i]) ids.push(i - s + 1);
+      stblParts.push(mkbox('stss', [u32arr([0, ids.length]), u32arr(ids)]));
+    }
+    stblParts.push(mkbox('stsc', [u32arr([0, 1, 1, N, 1])]));
+    stblParts.push(mkbox('stsz', [u32arr([0, 0, N]), u32arr(t.size.slice(s, e))]));
+    stblParts.push(mkbox('stco', [u32arr([0, 1, dataOffset])]));
+    const newStbl = mkbox('stbl', stblParts);
+    const newMinf = mkbox('minf', parseBoxes(u8, minf.body, minf.end).map(b => b.type === 'stbl' ? newStbl : copy(b)));
+    let mediaDur = 0; for (let i = s; i < e; i++) mediaDur += t.dur[i];
+    const newMdia = mkbox('mdia', parseBoxes(u8, mdia.body, mdia.end).map(b => {
+      if (b.type === 'minf') return newMinf;
+      const c = copy(b);
+      if (b.type === 'mdhd') {
+        const d = new DataView(c.buffer);
+        if (c[8] === 1) { d.setUint32(8 + 24, Math.floor(mediaDur / 4294967296)); d.setUint32(8 + 28, mediaDur >>> 0); }
+        else d.setUint32(8 + 16, mediaDur);
+      }
+      return c;
+    }));
+    const mediaTime = Math.max(0, Math.round(start * t.timescale + t.m0 - t.dts[s]));
+    const edts = mkbox('edts', [mkbox('elst', [u32arr([0, 1, segDurMv, mediaTime, 0x00010000])])]);
+    const trakParts = [];
+    for (const b of parseBoxes(u8, trakBox.body, trakBox.end)) {
+      if (b.type === 'tkhd') {
+        const c = copy(b), d = new DataView(c.buffer);
+        if (c[8] === 1) { d.setUint32(8 + 28, 0); d.setUint32(8 + 32, segDurMv); } else d.setUint32(8 + 20, segDurMv);
+        trakParts.push(c, edts);
+      } else if (b.type === 'mdia') trakParts.push(newMdia);
+    }
+    return mkbox('trak', trakParts);
+  };
+  return { len, parts, buildTrak };
+}
+
+// Собирает итоговый MP4: ftyp + moov + mdat
+function assembleMp4(info, outTracks, segDurMv, mime) {
+  const { u8, moov, mv1, ftyp } = info;
+  const buildMoov = (base) => {
+    let off = base;
+    const traks = outTracks.map(t => { const b = t.buildTrak(off); off += t.len; return b; });
+    const mvhdBox = parseBoxes(u8, moov.body, moov.end).find(b => b.type === 'mvhd');
+    const c = u8.slice(mvhdBox.start, mvhdBox.end), d = new DataView(c.buffer);
+    if (mv1) { d.setUint32(8 + 24, 0); d.setUint32(8 + 28, segDurMv); } else d.setUint32(8 + 16, segDurMv);
+    return mkbox('moov', [c, ...traks]);
+  };
+  const ftypBytes = ftyp || mkbox('ftyp', [new Uint8Array([..._enc('isom'), 0, 0, 2, 0, ..._enc('isom'), ..._enc('mp41')])]);
+  const m1 = buildMoov(0);
+  const dataStart = ftypBytes.length + m1.length + 8;
+  const m2 = buildMoov(dataStart);
+  const dataLen = outTracks.reduce((a, t) => a + t.len, 0);
+  if (dataLen + 8 > 4294967295) throw new Error('сегмент больше 4 ГБ');
+  const hdr = new Uint8Array(8);
+  new DataView(hdr.buffer).setUint32(0, dataLen + 8); hdr.set(_enc('mdat'), 4);
+  const parts = [ftypBytes, m2, hdr];
+  for (const t of outTracks) parts.push(...t.parts);
+  return new Blob(parts, { type: mime || 'video/mp4' });
+}
+
+// Быстрая нарезка без перекодирования (оригинальный формат)
+async function cutMp4(file, start, end) {
+  const info = await loadMp4Info(file);
+  const segDurMv = Math.round((end - start) * info.mvTimescale);
+  const outTracks = info.tracks.map(t => makeCopyTrack(info, file, t, start, end, segDurMv));
+  return assembleMp4(info, outTracks, segDurMv, file.type);
+}
+
+// ── TikTok 9:16: перекодирование видео через WebCodecs, звук копируется ───
+const TT_W = 1080, TT_H = 1920, TT_TS = 90000;
+
+function getVideoConfig(info, t) {
+  const { u8 } = info;
+  const stbl = kid(u8, kid(u8, kid(u8, t.trak, 'mdia'), 'minf'), 'stbl');
+  const stsd = kid(u8, stbl, 'stsd');
+  const entry = parseBoxes(u8, stsd.body + 8, stsd.end)[0];
+  const dv = new DataView(u8.buffer);
+  const w = dv.getUint16(entry.body + 24), h = dv.getUint16(entry.body + 26);
+  const kids = parseBoxes(u8, entry.body + 78, entry.end);
+  const avcC = kids.find(b => b.type === 'avcC'), hvcC = kids.find(b => b.type === 'hvcC');
+  const hex = n => n.toString(16).padStart(2, '0');
+  if (avcC) {
+    const d = u8.slice(avcC.body, avcC.end);
+    return { w, h, description: d, codec: 'avc1.' + hex(d[1]) + hex(d[2]) + hex(d[3]) };
+  }
+  if (hvcC) {
+    const d = u8.slice(hvcC.body, hvcC.end);
+    const space = ['', 'A', 'B', 'C'][d[1] >> 6], tier = (d[1] >> 5) & 1 ? 'H' : 'L', prof = d[1] & 31;
+    let compat = 0; for (let i = 0; i < 4; i++) compat = compat * 256 + d[2 + i];
+    let rev = 0; for (let i = 0; i < 32; i++) if (compat & (2 ** i)) rev += 2 ** (31 - i);
+    const cons = [...d.slice(6, 12)].map(hex).join('.').replace(/(\.00)+$/, '');
+    const codec = `hvc1.${space}${prof}.${rev.toString(16)}.${tier}${d[12]}` + (cons ? '.' + cons : '');
+    return { w, h, description: d, codec };
+  }
+  throw new Error('видеокодек ' + entry.type + ' не поддерживается для формата TikTok (нужен H.264 или H.265)');
+}
+
+function makeTikTokVideoTrak(info, vt, avcCdesc, chunks, durMv) {
+  // chunks: [{d, ts(µs), dur(µs), key}]
+  const N = chunks.length;
+  const tk = us => Math.round(us * TT_TS / 1e6);
+  const dur = [];
+  for (let i = 0; i < N; i++) {
+    dur.push(i + 1 < N ? Math.max(1, tk(chunks[i + 1].ts) - tk(chunks[i].ts)) : Math.max(1, tk(chunks[i].dur)));
+  }
+  const mediaDur = dur.reduce((a, b) => a + b, 0);
+  const sttsRuns = runsOf(null, 0, N, i => dur[i]);
+  const keyIds = []; chunks.forEach((c, i) => { if (c.key) keyIds.push(i + 1); });
+  if (!keyIds.length || keyIds[0] !== 1) keyIds.unshift(1);
+  const vdv = new DataView(info.u8.buffer);
+  const tkhdOrig = kid(info.u8, vt.trak, 'tkhd');
+  const trackId = vdv.getUint32(tkhdOrig.body + (info.u8[tkhdOrig.body] === 1 ? 20 : 12));
+
+  const len = chunks.reduce((a, c) => a + c.d.length, 0);
+  const parts = [new Blob(chunks.map(c => c.d))];
+
+  const buildTrak = (dataOffset) => {
+    const tkhd = new Uint8Array(84), td = new DataView(tkhd.buffer);
+    td.setUint32(0, 3); td.setUint32(12, trackId); td.setUint32(20, durMv);
+    [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].forEach((v, i) => td.setUint32(40 + i * 4, v));
+    td.setUint32(76, TT_W * 65536); td.setUint32(80, TT_H * 65536);
+    const mdhd = new Uint8Array(24), md = new DataView(mdhd.buffer);
+    md.setUint32(12, TT_TS); md.setUint32(16, mediaDur); md.setUint16(20, 0x55c4);
+    const hdlr = new Uint8Array(4 + 4 + 4 + 12 + 13);
+    hdlr.set(_enc('vide'), 8); hdlr.set([...'VideoHandler'].map(c => c.charCodeAt(0)), 24);
+    const vmhd = new Uint8Array(12); new DataView(vmhd.buffer).setUint32(0, 1);
+    const dinf = mkbox('dinf', [mkbox('dref', [u32arr([0, 1]), mkbox('url ', [u32arr([1])])])]);
+    const entry = new Uint8Array(78), ed = new DataView(entry.buffer);
+    ed.setUint16(6, 1); ed.setUint16(24, TT_W); ed.setUint16(26, TT_H);
+    ed.setUint32(28, 0x00480000); ed.setUint32(32, 0x00480000); ed.setUint16(40, 1);
+    ed.setUint16(74, 0x18); ed.setUint16(76, 0xFFFF);
+    const avc1 = mkbox('avc1', [entry, mkbox('avcC', [avcCdesc])]);
+    const stsd = mkbox('stsd', [u32arr([0, 1]), avc1]);
+    const stbl = mkbox('stbl', [
+      stsd,
+      mkbox('stts', [u32arr([0, sttsRuns.length]), u32arr(sttsRuns.flat())]),
+      mkbox('stss', [u32arr([0, keyIds.length]), u32arr(keyIds)]),
+      mkbox('stsc', [u32arr([0, 1, 1, N, 1])]),
+      mkbox('stsz', [u32arr([0, 0, N]), u32arr(chunks.map(c => c.d.length))]),
+      mkbox('stco', [u32arr([0, 1, dataOffset])]),
+    ]);
+    return mkbox('trak', [
+      mkbox('tkhd', [tkhd]),
+      mkbox('mdia', [mkbox('mdhd', [mdhd]), mkbox('hdlr', [hdlr]), mkbox('minf', [mkbox('vmhd', [vmhd]), dinf, stbl])]),
+    ]);
+  };
+  return { len, parts, buildTrak };
+}
+
+async function pickEncoderConfig(fps) {
+  const level = fps > 30 ? '2A' : '28';
+  const codecs = ['avc1.6400' + level, 'avc1.4D00' + level, 'avc1.4200' + level];
+  for (const codec of codecs) {
+    const cfg = { codec, width: TT_W, height: TT_H, bitrate: 5_000_000, framerate: Math.round(fps), avc: { format: 'avc' } };
+    try { const r = await VideoEncoder.isConfigSupported(cfg); if (r.supported) return cfg; } catch (_) {}
+  }
+  throw new Error('этот браузер не умеет кодировать H.264 (VideoEncoder)');
+}
+
+async function cutTikTok(file, start, end, onProgress) {
+  if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined')
+    throw new Error('браузер не поддерживает WebCodecs — открой в свежем Chrome');
+  const info = await loadMp4Info(file);
+  const vt = info.tracks.find(t => t.handler === 'vide');
+  if (!vt) throw new Error('в файле нет видео');
+  const at = info.tracks.find(t => t.handler === 'soun');
+  const { w, h, description, codec } = getVideoConfig(info, vt);
+  const { s, e } = cutTrack(vt, start, end);
+
+  let sumDur = 0; for (let i = s; i < e; i++) sumDur += vt.dur[i];
+  const fps = Math.min(60, Math.max(10, (e - s) * vt.timescale / sumDur));
+  const frameUs = 1e6 / fps;
+
+  const dcfg = { codec, description, codedWidth: w, codedHeight: h };
+  const sup = await VideoDecoder.isConfigSupported(dcfg).catch(() => ({ supported: false }));
+  if (!sup.supported) throw new Error('браузер не может декодировать это видео (' + codec + ')');
+  const ecfg = await pickEncoderConfig(fps);
+
+  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(TT_W, TT_H) : Object.assign(document.createElement('canvas'), { width: TT_W, height: TT_H });
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  const scale = Math.min(TT_W / w, TT_H / h);
+  const dw = Math.round(w * scale), dh = Math.round(h * scale);
+  const dx = Math.round((TT_W - dw) / 2), dy = Math.round((TT_H - dh) / 2);
+
+  const chunks = []; let encDesc = null, fatal = null, kept = 0;
+  const keyInt = Math.round(fps * 2);
+  const startUs = start * 1e6, endUs = end * 1e6;
+  const totalFrames = Math.max(1, Math.round((end - start) * fps));
+
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description)
+        encDesc = new Uint8Array(meta.decoderConfig.description instanceof ArrayBuffer ? meta.decoderConfig.description : meta.decoderConfig.description.buffer.slice(meta.decoderConfig.description.byteOffset, meta.decoderConfig.description.byteOffset + meta.decoderConfig.description.byteLength));
+      const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d);
+      chunks.push({ d, ts: chunk.timestamp, dur: chunk.duration || frameUs, key: chunk.type === 'key' });
+    },
+    error: err => { fatal = err; },
+  });
+  encoder.configure(ecfg);
+
+  const decoder = new VideoDecoder({
+    output: frame => {
+      try {
+        const ts = frame.timestamp;
+        if (!fatal && ts >= startUs - frameUs / 2 && ts < endUs) {
+          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, TT_W, TT_H);
+          ctx.drawImage(frame, dx, dy, dw, dh);
+          const vf = new VideoFrame(canvas, { timestamp: Math.max(0, Math.round(ts - startUs)), duration: Math.round(frame.duration || frameUs) });
+          encoder.encode(vf, { keyFrame: kept % keyInt === 0 });
+          vf.close(); kept++;
+        }
+      } catch (err) { fatal = err; }
+      finally { frame.close(); }
+    },
+    error: err => { fatal = err; },
+  });
+  decoder.configure(dcfg);
+
+  for (let i = s; i < e; i++) {
+    if (fatal) break;
+    while (!fatal && (encoder.encodeQueueSize > 4 || decoder.decodeQueueSize > 8)) await sleep(4);
+    const buf = await file.slice(vt.pos[i], vt.pos[i] + vt.size[i]).arrayBuffer();
+    const pts = Math.round((vt.dts[i] + vt.cto[i] - vt.m0) * 1e6 / vt.timescale);
+    decoder.decode(new EncodedVideoChunk({ type: (!vt.sync || vt.sync[i]) ? 'key' : 'delta', timestamp: pts, data: buf }));
+    if (onProgress && (i - s) % 5 === 0) onProgress(Math.min(0.98, kept / totalFrames));
+  }
+  if (!fatal) await decoder.flush().catch(err => { fatal = err; });
+  if (!fatal) await encoder.flush().catch(err => { fatal = err; });
+  try { decoder.close(); } catch (_) {}
+  try { encoder.close(); } catch (_) {}
+  if (fatal) throw new Error('ошибка кодирования: ' + (fatal.message || fatal));
+  if (!chunks.length || !encDesc) throw new Error('не получилось закодировать видео');
+
+  const segDurMv = Math.round((end - start) * info.mvTimescale);
+  const outTracks = [makeTikTokVideoTrak(info, vt, encDesc, chunks, segDurMv)];
+  if (at) outTracks.push(makeCopyTrack(info, file, at, start, end, segDurMv));
+  return assembleMp4(info, outTracks, segDurMv, 'video/mp4');
+}
+
+// ── Сохранение прогресса (IndexedDB): переживает обновление и закрытие страницы ──
+let restoring = false, job = null, dbPromise = null, saveWarned = false, wakeLock = null;
+
+function openDb() {
+  return dbPromise || (dbPromise = new Promise((ok, fail) => {
+    const rq = indexedDB.open('vidslice', 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('kv');
+    rq.onsuccess = () => ok(rq.result);
+    rq.onerror = () => fail(rq.error);
+  }));
+}
+async function dbRun(mode, fn) {
+  const db = await openDb();
+  return new Promise((ok, fail) => {
+    const tx = db.transaction('kv', mode), rq = fn(tx.objectStore('kv'));
+    tx.oncomplete = () => ok(rq && rq.result);
+    tx.onerror = tx.onabort = () => fail(tx.error);
+  });
+}
+function saveFailed(err) {
+  console.warn(err);
+  if (!saveWarned) { saveWarned = true; toast('Браузер не даёт сохранить прогресс (мало места или режим инкогнито)', true); }
+}
+const dbPut = (key, val) => dbRun('readwrite', s => s.put(val, key)).catch(saveFailed);
+const dbGet = key => dbRun('readonly', s => s.get(key));
+const dbDel = key => dbRun('readwrite', s => s.delete(key)).catch(saveFailed);
+
+function saveState() {
+  if (restoring || (!videoFile && !results.length)) return;
+  dbPut('state', {
+    segments, job, count: results.length,
+    tt: document.getElementById('tt-mode').checked,
+    first: document.getElementById('bn-first').value,
+    tab: document.body.classList.contains('tab-banners') ? 'banners' : 'segments',
+  });
+}
+function saveResult(i) {
+  const r = results[i], o = r.orig;
+  return dbPut('res' + i, { name: r.name, blob: r.blob, bn: !!r.bn, orig: o ? { name: o.name, blob: o.blob === r.blob ? null : o.blob } : null });
+}
+
+// экран не гаснет, пока идёт обработка
+async function keepAwake() {
+  try { if (job && navigator.wakeLock && !document.hidden) wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+}
+function setJob(next) {
+  job = next; saveState();
+  if (job) keepAwake();
+  else if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+async function restore() {
+  let state, file;
+  try { state = await dbGet('state'); file = await dbGet('video'); } catch (err) { saveFailed(err); return; }
+  if (!state || videoFile || (!file && !state.count)) return;
+  restoring = true;
+  try {
+    const list = [];
+    for (let i = 0; i < state.count; i++) {
+      const x = await dbGet('res' + i);
+      if (!x) break;
+      const r = { name: x.name, blob: x.blob, size: x.blob.size, url: URL.createObjectURL(x.blob), bn: x.bn };
+      if (x.orig) {
+        const b = x.orig.blob || x.blob;
+        r.orig = { name: x.orig.name, blob: b, size: b.size, url: x.orig.blob ? URL.createObjectURL(b) : r.url };
+      }
+      list.push(r);
+    }
+    document.getElementById('tt-mode').checked = state.tt;
+    document.getElementById('bn-first').value = state.first;
+    if (file) await loadVideo(file, true);
+    segments = state.segments; results = list; job = state.job;
+    renderSegments(); renderTimeline(); renderResults();
+    document.getElementById('cut-btn').disabled = !videoFile || segments.length === 0;
+    setTab(state.tab);
+    setStatus('Прогресс восстановлен.');
+  } catch (err) {
+    console.error(err); toast('Не получилось восстановить прогресс', true); return;
+  } finally { restoring = false; }
+  if (!job) return;
+  keepAwake();
+  toast('Продолжаю с места остановки…');
+  if (job.type === 'cut') cutSegments(true);
+  else {
+    const banner = await dbGet('banner');
+    if (banner) runBanner(banner, job.first); else setJob(null);
+  }
+}
+
+// ── Начать заново: стираем сохранённое и перезагружаем страницу (это же останавливает обработку) ──
+document.getElementById('reset-btn').addEventListener('click', async () => {
+  if ((videoFile || job || results.length) && !confirm('Начать заново? Видео, нарезанные части и прогресс будут удалены. Скачай нужные части заранее.')) return;
+  restoring = true;                 // чтобы идущая обработка не сохранила прогресс снова
+  job = null;
+  try { await dbRun('readwrite', s => s.clear()); } catch (err) { console.warn(err); }
+  location.reload();
+});
+
+// ── Drag & drop ────────────────────────────────────────────────────────────
+const dropArea = document.getElementById('drop-area');
+
+['dragenter','dragover'].forEach(e => document.body.addEventListener(e, ev => {
+  ev.preventDefault(); document.body.classList.add('dragging-over');
+}));
+['dragleave','drop'].forEach(e => document.body.addEventListener(e, () => {
+  document.body.classList.remove('dragging-over');
+}));
+dropArea.addEventListener('drop', ev => {
+  ev.preventDefault();
+  const f = ev.dataTransfer.files[0];
+  if (f && f.type.startsWith('video/')) loadVideo(f);
+  else toast('Нужен видео-файл', true);
+});
+document.getElementById('pick-btn').addEventListener('click', () => document.getElementById('file-input').click());
+document.getElementById('file-input').addEventListener('change', e => {
+  if (e.target.files[0]) loadVideo(e.target.files[0]);
+});
+
+// ── Load video ────────────────────────────────────────────────────────────
+function loadVideo(file, fromSave) {
+  if (job && !fromSave) { toast('Дождись конца обработки', true); return; }
+  videoFile = file;
+  segments = [];
+  renderSegments();
+  clearResults();            // заодно освобождает ссылки прошлых нарезок
+  setProgress(0, false);
+
+  if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
+  const url = currentVideoUrl = URL.createObjectURL(file);
+  const vid = document.getElementById('video');
+  vid.src = url;
+
+  if (!fromSave) {
+    dbRun('readwrite', s => s.clear()).catch(saveFailed);   // новое видео — старый прогресс не нужен
+    dbPut('video', file);
+    saveState();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+  let ready, failed;
+  const loaded = new Promise((ok, no) => { ready = ok; failed = no; });
+  vid.onerror = () => failed(new Error('не удалось открыть видео'));
+
+  vid.onloadedmetadata = () => {
+    videoDuration = vid.duration;
+    document.getElementById('video-wrap').style.display = '';
+    document.getElementById('video-info').style.display = '';
+    document.getElementById('timeline-wrap').style.display = '';
+    document.getElementById('drop-placeholder').style.display = 'none';
+    dropArea.classList.add('has-video');
+
+    document.getElementById('vi-name').textContent = file.name;
+    document.getElementById('vi-dur').textContent = fmtTime(videoDuration);
+    document.getElementById('vi-size').textContent = fmtSize(file.size);
+    document.getElementById('tl-total').textContent = fmtTime(videoDuration);
+    document.getElementById('add-seg-btn').disabled = false;
+    document.getElementById('text-seg-btn').disabled = false;
+    document.getElementById('cut-btn').disabled = segments.length === 0;
+    if (!segments.length) setStatus('Добавь сегменты и нажми «Нарезать».');
+    renderTimeline();
+    ready();
+  };
+
+  vid.ontimeupdate = () => {
+    if (!videoDuration) return;
+    const pct = vid.currentTime / videoDuration;
+    document.getElementById('tl-head').style.left = (pct * 100) + '%';
+    document.getElementById('tl-progress').style.width = (pct * 100) + '%';
+    document.getElementById('tl-cur').textContent = fmtTime(vid.currentTime);
+  };
+  if (!fromSave) loaded.catch(() => {});
+  return loaded;
+}
+
+// ── Segments ──────────────────────────────────────────────────────────────
+function addSegment(start, end) {
+  if (!videoFile) return;
+  start = start ?? 0;
+  end   = end   ?? Math.min(videoDuration, start + 10);
+  const id = Date.now();
+  segments.push({ id, name: `Часть ${segments.length + 1}`, start, end });
+  renderSegments();
+  renderTimeline();
+  document.getElementById('cut-btn').disabled = segments.length === 0;
+}
+
+document.getElementById('add-seg-btn').addEventListener('click', () => {
+  const vid = document.getElementById('video');
+  const cur = vid.currentTime || 0;
+  addSegment(cur, Math.min(videoDuration, cur + 10));
+});
+
+
+// ── Segments from text ───────────────────────────────────────────────────
+function parseFlexTime(str) {
+  // 83 | 83.5 | 1:23 | 1:23.5 | 1:02:03(.5)
+  const parts = str.trim().replace(',', '.').split(':');
+  if (parts.length > 3 || parts.some(p => !/^\d+(\.\d+)?$/.test(p))) return null;
+  return parts.reduce((acc, p) => acc * 60 + parseFloat(p), 0);
+}
+
+function parseSegLine(raw) {
+  // Находит диапазон времени в любом месте строки; остальное — название.
+  // "0:10-0:30 Интро" | "1 часть — 00:00–02:51" | "02:51–05:14 — 2 часть" | "10-30 Название"
+  const T = '\\d+(?::\\d+){1,2}(?:[.,]\\d+)?';
+  let m = raw.match(new RegExp('(' + T + ')\\s*[-–—]+\\s*(' + T + ')'));
+  let rest, a, b;
+  if (m) {
+    a = parseFlexTime(m[1]); b = parseFlexTime(m[2]);
+    rest = raw.slice(0, m.index) + ' ' + raw.slice(m.index + m[0].length);
+  } else {
+    m = raw.match(/^\s*(\d+(?:[.,]\d+)?)\s*[-–—]+\s*(\d+(?:[.,]\d+)?)\s*(.*)$/);
+    if (!m) return null;
+    a = parseFlexTime(m[1]); b = parseFlexTime(m[2]); rest = m[3];
+  }
+  if (a === null || b === null) return null;
+  rest = rest.replace(/\s+/g, ' ').replace(/^[\s\-–—:,;.]+|[\s\-–—:,;.]+$/g, '');
+  const pn = rest.match(/^(\d+)[.)]?\s*(?:-?я\s*)?часть$/i) || rest.match(/^часть\s*(\d+)$/i);
+  if (pn) rest = 'Часть ' + pn[1];
+  else if (/^часть$/i.test(rest)) rest = '';
+  return { a, b, name: rest };
+}
+
+function createFromText() {
+  if (!videoFile) { toast('Сначала загрузи видео', true); return; }
+  const lines = document.getElementById('text-seg-input').value.split('\n');
+  let added = 0, bad = 0;
+  for (const raw of lines) {
+    if (!raw.trim()) continue;
+    const r = parseSegLine(raw);
+    if (!r) { bad++; continue; }
+    const a = r.a, b = Math.min(r.b, videoDuration);
+    if (a >= b) { bad++; continue; }
+    segments.push({
+      id: Date.now() + added,
+      name: r.name || `Часть ${segments.length + 1}`,
+      start: a, end: b
+    });
+    added++;
+  }
+  if (added) {
+    renderSegments();
+    renderTimeline();
+    document.getElementById('cut-btn').disabled = segments.length === 0;
+    document.getElementById('text-seg-input').value = '';
+    document.getElementById('text-seg-input').blur();   // закрыть клавиатуру
+  }
+  if (added && !bad) toast(`Добавлено сегментов: ${added}`);
+  else if (added) toast(`Добавлено: ${added}, пропущено строк: ${bad}`, true);
+  else toast('Не удалось разобрать. Пример: 1 часть — 0:00–2:51', true);
+}
+document.getElementById('text-seg-btn').addEventListener('click', createFromText);
+
+function removeSegment(id) {
+  segments = segments.filter(s => s.id !== id);
+  if (selectedSeg === id) selectedSeg = null;
+  renderSegments();
+  renderTimeline();
+  document.getElementById('cut-btn').disabled = segments.length === 0;
+}
+
+function renderSegments() {
+  saveState();
+  const list = document.getElementById('segments-list');
+  list.innerHTML = '';
+  segments.forEach((seg, i) => {
+    const card = document.createElement('div');
+    card.className = 'seg-card' + (selectedSeg === seg.id ? ' selected' : '');
+    card.dataset.id = seg.id;
+
+    const dur = Math.max(0, seg.end - seg.start);
+
+    card.innerHTML = `
+      <div class="seg-card-header">
+        <span class="seg-num">${i + 1}</span>
+        <input class="seg-name-input" value="${esc(seg.name)}" placeholder="Название…" />
+        <button class="seg-del" title="Удалить">
+          <svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="seg-times">
+        <div class="time-field">
+          <label>Начало</label>
+          <input class="t-start" value="${fmtTimecode(seg.start)}" placeholder="0:00.000" />
+        </div>
+        <div class="time-field">
+          <label>Конец</label>
+          <input class="t-end" value="${fmtTimecode(seg.end)}" placeholder="0:10.000" />
+        </div>
+      </div>
+      <div class="seg-dur">длина: ${fmtTime(dur)}</div>
+    `;
+
+    // name
+    card.querySelector('.seg-name-input').addEventListener('input', e => {
+      seg.name = e.target.value;
+      saveState();
+    });
+
+    // times
+    const startIn = card.querySelector('.t-start');
+    const endIn   = card.querySelector('.t-end');
+    const durEl   = card.querySelector('.seg-dur');
+
+    function validateTimes() {
+      const s = parseTimecode(startIn.value);
+      const e = parseTimecode(endIn.value);
+      let ok = true;
+      if (s === null || s < 0 || s >= videoDuration) { startIn.classList.add('err'); ok = false; } else startIn.classList.remove('err');
+      if (e === null || e <= s || e > videoDuration)  { endIn.classList.add('err');   ok = false; } else endIn.classList.remove('err');
+      if (ok) {
+        seg.start = s; seg.end = e;
+        durEl.textContent = 'длина: ' + fmtTime(e - s);
+        renderTimeline();
+        saveState();
+      }
+    }
+    startIn.addEventListener('change', validateTimes);
+    endIn.addEventListener('change', validateTimes);
+
+    // del
+    card.querySelector('.seg-del').addEventListener('click', () => removeSegment(seg.id));
+
+    // select
+    card.addEventListener('mousedown', () => { selectedSeg = seg.id; renderSegments(); renderTimeline(); });
+
+    list.appendChild(card);
+  });
+}
+
+// ── Timeline ──────────────────────────────────────────────────────────────
+function renderTimeline() {
+  const tl = document.getElementById('timeline');
+  // remove old segments
+  tl.querySelectorAll('.tl-seg').forEach(el => el.remove());
+
+  segments.forEach(seg => {
+    const el = document.createElement('div');
+    el.className = 'tl-seg' + (selectedSeg === seg.id ? ' active' : '');
+    el.style.left  = (seg.start / videoDuration * 100) + '%';
+    el.style.width = ((seg.end - seg.start) / videoDuration * 100) + '%';
+    tl.appendChild(el);
+  });
+}
+
+// Timeline interaction
+const tl = document.getElementById('timeline');
+let newSegStart = null;
+
+tl.addEventListener('mousedown', e => {
+  if (!videoFile) return;
+  e.preventDefault();
+  tlDragging = true;
+  const pct = getTimelinePct(e);
+  newSegStart = pct * videoDuration;
+  seekVideo(pct);
+});
+
+document.addEventListener('mousemove', e => {
+  if (!tlDragging || !videoFile) return;
+  const pct = getTimelinePct(e);
+  const cur = pct * videoDuration;
+  if (Math.abs(cur - newSegStart) > 0.5) {
+    // drawing new range — just visual feedback
+    document.getElementById('tl-head').style.left = (pct * 100) + '%';
+  } else {
+    seekVideo(pct);
+  }
+});
+
+document.addEventListener('mouseup', e => {
+  if (!tlDragging || !videoFile) return;
+  tlDragging = false;
+  const pct  = getTimelinePct(e);
+  const cur  = pct * videoDuration;
+  if (Math.abs(cur - newSegStart) > 0.5) {
+    const s = Math.min(newSegStart, cur);
+    const en = Math.max(newSegStart, cur);
+    addSegment(s, en);
+  } else {
+    seekVideo(pct);
+  }
+  newSegStart = null;
+});
+
+// Touch support
+tl.addEventListener('touchstart', e => {
+  if (!videoFile) return;
+  e.preventDefault();
+  const pct = getTimelinePctTouch(e);
+  seekVideo(pct);
+}, { passive: false });
+tl.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const pct = getTimelinePctTouch(e);
+  seekVideo(pct);
+}, { passive: false });
+
+function getTimelinePct(e) {
+  const rect = tl.getBoundingClientRect();
+  return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+}
+function getTimelinePctTouch(e) {
+  const rect = tl.getBoundingClientRect();
+  return Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
+}
+function seekVideo(pct) {
+  const vid = document.getElementById('video');
+  vid.currentTime = pct * videoDuration;
+}
+
+// ── Cut ───────────────────────────────────────────────────────────────────
+document.getElementById('cut-btn').addEventListener('click', () => cutSegments(false));
+
+async function cutSegments(resume) {
+  if (!videoFile || segments.length === 0 || (job && !resume)) return;
+
+  // Validate all
+  const invalid = segments.some(s => s.start >= s.end || s.end > videoDuration + 0.01);
+  if (invalid) { toast('Проверь тайм-коды — есть ошибки', true); return; }
+
+  document.getElementById('cut-btn').disabled = true;
+  document.getElementById('add-seg-btn').disabled = true;
+  if (!resume) clearResults();
+
+  const tt = document.getElementById('tt-mode').checked;
+  const ext = tt ? 'mp4' : getExt(videoFile.name);
+
+  setJob({ type: 'cut' });
+  try {
+    setStatus('Чтение структуры файла…');
+    setProgress(0, true);
+    await loadMp4Info(videoFile);
+
+    for (let i = results.length; i < segments.length; i++) {
+      const seg = segments[i];
+      const outName = sanitizeName(seg.name || `part_${i + 1}`) + (tt ? '_tiktok' : '') + `.${ext}`;
+      setStatus(`Нарезка: ${seg.name} (${i + 1}/${segments.length})…`);
+      await sleep(0);   // дать UI обновиться
+
+      const blob = tt
+        ? await cutTikTok(videoFile, seg.start, seg.end, f => {
+            setProgress((i + f) / segments.length);
+            setStatus(`TikTok: ${seg.name} (${i + 1}/${segments.length}) — ${Math.round(f * 100)}%`);
+          })
+        : await cutMp4(videoFile, seg.start, seg.end);
+      const url  = URL.createObjectURL(blob);
+      results.push({ name: outName, url, size: blob.size, blob });
+      saveResult(i);            // запись идёт в фоне, нарезка её не ждёт
+      saveState();
+
+      setProgress((i + 1) / segments.length);
+      addResultItem(outName, url, blob.size);
+    }
+
+    setStatus(`Готово! ${results.length} сегмент${pluralRu(results.length)}.`);
+    setTab('banners');
+    toast('Нарезка завершена ✓');
+  } catch (err) {
+    console.error(err);
+    toast('Ошибка: ' + err.message, true);
+    setStatus('Ошибка нарезки: ' + err.message);
+  } finally {
+    setJob(null);
+    document.getElementById('cut-btn').disabled = false;
+    document.getElementById('add-seg-btn').disabled = false;
+  }
+}
+
+// ── Results ───────────────────────────────────────────────────────────────
+function saveFile(name, url) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 1000);
+}
+
+function addResultItem(name, url, size) {
+  const list = document.getElementById('results-list');
+  const item = document.createElement('div');
+  item.className = 'result-item';
+  item.innerHTML = `
+    <span class="result-name" title="${esc(name)}">${esc(name)}</span>
+    <span class="result-size">${fmtSize(size)}</span>
+    <button class="dl-btn" type="button">↓</button>
+  `;
+  item.querySelector('.dl-btn').addEventListener('click', () => saveFile(name, url));
+  list.appendChild(item);
+}
+
+function clearResults() {
+  results.forEach(r => { URL.revokeObjectURL(r.url); if (r.orig && r.orig.url !== r.url) URL.revokeObjectURL(r.orig.url); });
+  for (let i = 0; i < results.length; i++) dbDel('res' + i);
+  results = [];
+  document.getElementById('results-list').innerHTML = '';
+  document.getElementById('bn-status').textContent = '';
+}
+
+document.getElementById('dl-all-btn').addEventListener('click', async () => {
+  for (const r of results) { saveFile(r.name, r.url); await sleep(700); }
+});
+
+
+// ── Все части одним ZIP-файлом (без сжатия: видео уже сжато) — одно подтверждение вместо многих ──
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+
+async function crc32(blob) {
+  let c = 0xFFFFFFFF;
+  for (let o = 0; o < blob.size; o += 4194304) {
+    const d = new Uint8Array(await blob.slice(o, o + 4194304).arrayBuffer());
+    for (let i = 0; i < d.length; i++) c = CRC_TABLE[(c ^ d[i]) & 255] ^ (c >>> 8);
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function makeZip(files, onProgress) {
+  if (files.reduce((a, f) => a + f.blob.size, 0) > 4e9) throw new Error('части вместе больше 4 ГБ — скачай их по одной');
+  const parts = [], dir = [], used = new Set();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const rec = (size, fields) => {                      // fields: [смещение, байт, значение]
+    const u = new Uint8Array(size), d = new DataView(u.buffer);
+    for (const [at, n, v] of fields) n === 2 ? d.setUint16(at, v, true) : d.setUint32(at, v, true);
+    return u;
+  };
+  let offset = 0;
+  for (let i = 0; i < files.length; i++) {
+    onProgress && onProgress(i);
+    const { blob } = files[i];
+    let name = files[i].name;
+    for (let n = 2; used.has(name); n++) name = files[i].name.replace(/(\.[^.]*)?$/, `_${n}$1`);   // одинаковые названия
+    used.add(name);
+    const nm = new TextEncoder().encode(name), crc = await crc32(blob);
+    const common = at => [[at, 2, 20], [at + 2, 2, 0x0800], [at + 6, 2, time], [at + 8, 2, date], [at + 10, 4, crc], [at + 14, 4, blob.size], [at + 18, 4, blob.size], [at + 22, 2, nm.length]];
+    const local = rec(30, [[0, 4, 0x04034b50], ...common(4)]);
+    dir.push(rec(46, [[0, 4, 0x02014b50], [4, 2, 20], ...common(6), [42, 4, offset]]), nm);
+    parts.push(local, nm, blob);
+    offset += local.length + nm.length + blob.size;
+  }
+  const dirSize = dir.reduce((a, x) => a + x.length, 0);
+  const end = rec(22, [[0, 4, 0x06054b50], [8, 2, files.length], [10, 2, files.length], [12, 4, dirSize], [16, 4, offset]]);
+  return new Blob([...parts, ...dir, end], { type: 'application/zip' });
+}
+
+document.getElementById('zip-btn').addEventListener('click', async e => {
+  if (!results.length) { toast('Сначала нарежь видео', true); return; }
+  if (job) { toast('Дождись конца обработки', true); return; }
+  const btn = e.currentTarget, st = document.getElementById('bn-status');
+  btn.disabled = true;
+  try {
+    const zip = await makeZip([...results], i => { st.textContent = `Собираю ZIP: ${i + 1}/${results.length}…`; });
+    const url = URL.createObjectURL(zip);
+    saveFile((videoFile ? sanitizeName(videoFile.name.replace(/\.[^.]+$/, '')) : 'video') + '.zip', url);
+    setTimeout(() => URL.revokeObjectURL(url), 600000);
+    st.textContent = `ZIP готов (${fmtSize(zip.size)}). Распакуй его в «Файлах» телефона.`;
+  } catch (err) {
+    console.error(err); st.textContent = 'Ошибка: ' + err.message; toast('Ошибка: ' + err.message, true);
+  } finally { btn.disabled = false; }
+});
+
+// ── Своё готовое видео: без нарезки сразу в список; если баннер уже загружали раньше — вставляется сам ──
+document.getElementById('own-btn').addEventListener('click', () => {
+  if (job) { toast('Дождись конца обработки', true); return; }
+  document.getElementById('own-input').click();
+});
+document.getElementById('own-input').addEventListener('change', async e => {
+  const files = [...e.target.files].filter(f => f.type.startsWith('video/') || /\.(mp4|m4v|mov)$/i.test(f.name)); e.target.value = '';
+  if (!files.length || job) return;
+  for (const f of files) {
+    results.push({ name: f.name, blob: f, size: f.size, url: URL.createObjectURL(f), bn: false });
+    await saveResult(results.length - 1);
+  }
+  renderResults(); saveState(); setTab('banners');
+  let banner = null;
+  try { banner = await dbGet('banner'); } catch (_) {}
+  const first = Number(document.getElementById('bn-first').value);
+  if (banner && first >= 1) {
+    toast('Вставляю прошлый баннер…');
+    setJob({ type: 'banner', first });
+    runBanner(banner, first);
+  } else toast('Видео добавлено. Нажми «+ Баннер» и выбери файл баннера');
+});
+
+// ── Баннеры: вставка каждые 59 с (видео перекодируется в 1080×1920, звук копируется) ──
+const BANNER_EVERY = 59;
+function setTab(name) {
+  document.body.classList.toggle('tab-banners', name === 'banners');
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  saveState();
+}
+document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+// ── Звуковая дорожка, как в видеоредакторе: всё раскодируется, собирается на одной шкале и кодируется заново ──
+const AU_RATE = 44100, AU_CH = 2, AU_FRAME = 1024;
+
+async function decodeSound(file) {
+  const info = await loadMp4Info(file);
+  if (!info.tracks.some(t => t.handler === 'soun')) return null;
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  try { return await new Ctx(AU_CH, 1, AU_RATE).decodeAudioData(await file.arrayBuffer()); }   // сам приводит частоту
+  catch (_) { throw new Error('браузер не смог прочитать звук: ' + (file.name || 'часть видео')); }
+}
+
+function buildTimeline(pieces, partSound, bannerSound) {
+  const total = Math.round(pieces.reduce((x, p) => x + p.b - p.a, 0) * AU_RATE);
+  const out = [new Float32Array(total), new Float32Array(total)];
+  let sec = 0;
+  for (const p of pieces) {
+    const at = Math.round(sec * AU_RATE);
+    sec += p.b - p.a;
+    const len = Math.min(total, Math.round(sec * AU_RATE)) - at;
+    const buf = p.ban ? bannerSound : partSound;
+    if (!buf) continue;                                   // нет звука — на этом месте тишина
+    const from = Math.round(p.a * AU_RATE);
+    for (let c = 0; c < AU_CH; c++)
+      out[c].set(buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)).subarray(from, from + len), at);
+  }
+  return out;
+}
+
+async function encodeSound(pcm) {
+  const cfg = { codec: 'mp4a.40.2', sampleRate: AU_RATE, numberOfChannels: AU_CH, bitrate: 128000 };
+  if (typeof AudioEncoder === 'undefined' || !(await AudioEncoder.isConfigSupported(cfg).catch(() => ({}))).supported)
+    throw new Error('этот браузер не умеет кодировать звук AAC — открой в свежем Chrome');
+  const frames = []; let asc = null, fatal = null;
+  const enc = new AudioEncoder({
+    output: (chunk, meta) => {
+      const d0 = meta && meta.decoderConfig && meta.decoderConfig.description;
+      if (d0) asc = new Uint8Array(d0 instanceof ArrayBuffer ? d0.slice(0) : d0.buffer.slice(d0.byteOffset, d0.byteOffset + d0.byteLength));
+      const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); frames.push(d);
+    },
+    error: err => { fatal = err; },
+  });
+  enc.configure(cfg);
+  const total = pcm[0].length;
+  for (let o = 0; o < total && !fatal; o += AU_RATE) {
+    const n = Math.min(AU_RATE, total - o), data = new Float32Array(n * AU_CH);
+    for (let c = 0; c < AU_CH; c++) data.set(pcm[c].subarray(o, o + n), c * n);
+    const ad = new AudioData({ format: 'f32-planar', sampleRate: AU_RATE, numberOfFrames: n, numberOfChannels: AU_CH, timestamp: Math.round(o / AU_RATE * 1e6), data });
+    enc.encode(ad); ad.close();
+    while (!fatal && enc.encodeQueueSize > 20) await sleep(4);
+  }
+  if (!fatal) await enc.flush().catch(err => { fatal = err; });
+  try { enc.close(); } catch (_) {}
+  if (fatal || !frames.length) throw new Error('ошибка кодирования звука: ' + (fatal && fatal.message || 'пустой результат'));
+  return { frames, asc: asc || new Uint8Array([0x12, 0x10]) };      // 0x12 0x10 = AAC-LC, 44100, стерео
+}
+
+function makeAacTrak({ frames, asc }, trackId, durMv) {
+  const N = frames.length, mediaDur = N * AU_FRAME;
+  const len = frames.reduce((a, f) => a + f.length, 0);
+  const parts = [new Blob(frames)];
+  const desc = (tag, body) => new Uint8Array([tag, body.length, ...body]);
+  const buildTrak = dataOffset => {
+    const tkhd = new Uint8Array(84), td = new DataView(tkhd.buffer);
+    td.setUint32(0, 3); td.setUint32(12, trackId); td.setUint32(20, durMv); td.setUint16(36, 0x0100);
+    [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].forEach((v, i) => td.setUint32(40 + i * 4, v));
+    const mdhd = new Uint8Array(24), md = new DataView(mdhd.buffer);
+    md.setUint32(12, AU_RATE); md.setUint32(16, mediaDur); md.setUint16(20, 0x55c4);
+    const hdlr = new Uint8Array(37);
+    hdlr.set(_enc('soun'), 8); hdlr.set([...'SoundHandler'].map(c => c.charCodeAt(0)), 24);
+    const dinf = mkbox('dinf', [mkbox('dref', [u32arr([0, 1]), mkbox('url ', [u32arr([1])])])]);
+    const entry = new Uint8Array(28), ed = new DataView(entry.buffer);
+    ed.setUint16(6, 1); ed.setUint16(16, AU_CH); ed.setUint16(18, 16); ed.setUint32(24, AU_RATE * 65536);
+    const dec = desc(4, [0x40, 0x15, 0, 0, 0, 0, 1, 0xF4, 0, 0, 1, 0xF4, 0, ...desc(5, asc)]);
+    const esds = mkbox('esds', [u32arr([0]), desc(3, [0, 0, 0, ...dec, ...desc(6, [2])])]);
+    const stbl = mkbox('stbl', [
+      mkbox('stsd', [u32arr([0, 1]), mkbox('mp4a', [entry, esds])]),
+      mkbox('stts', [u32arr([0, 1, N, AU_FRAME])]),
+      mkbox('stsc', [u32arr([0, 1, 1, N, 1])]),
+      mkbox('stsz', [u32arr([0, 0, N]), u32arr(frames.map(f => f.length))]),
+      mkbox('stco', [u32arr([0, 1, dataOffset])]),
+    ]);
+    return mkbox('trak', [
+      mkbox('tkhd', [tkhd]),
+      mkbox('mdia', [mkbox('mdhd', [mdhd]), mkbox('hdlr', [hdlr]), mkbox('minf', [mkbox('smhd', [new Uint8Array(8)]), dinf, stbl])]),
+    ]);
+  };
+  return { len, parts, buildTrak };
+}
+
+// Баннер поверх застывшего кадра: чёрные поля отбрасываются, фон (зелёный или другой однотонный) вырезается
+const greenness = (p, o) => p[o + 1] - Math.max(p[o], p[o + 2]);
+
+function detectBackground(p, w, h) {
+  const dark = (x, y) => { const o = (y * w + x) * 4; return p[o] < 28 && p[o + 1] < 28 && p[o + 2] < 28; };
+  const darkRow = y => { for (let x = 0; x < w; x += 4) if (!dark(x, y)) return false; return true; };
+  const darkCol = x => { for (let y = 0; y < h; y += 4) if (!dark(x, y)) return false; return true; };
+  let x0 = 0, x1 = w, y0 = 0, y1 = h;
+  while (y0 < y1 && darkRow(y0)) y0++;
+  while (y1 > y0 && darkRow(y1 - 1)) y1--;
+  while (x0 < x1 && darkCol(x0)) x0++;
+  while (x1 > x0 && darkCol(x1 - 1)) x1--;
+  const edge = (l, t, r, b) => {               // пиксели по периметру прямоугольника
+    const out = [];
+    for (let x = l; x < r; x += 3) out.push((t * w + x) * 4, ((b - 1) * w + x) * 4);
+    for (let y = t; y < b; y += 3) out.push((y * w + l) * 4, (y * w + r - 1) * 4);
+    return out;
+  };
+  const median = a => a.sort((m, n) => m - n)[a.length >> 1];
+  if (x1 - x0 > 16 && y1 - y0 > 16) {
+    // отступаем на пару пикселей от чёрных полей — там размытая граница
+    const x2 = x0 ? x0 + 2 : 0, y2 = y0 ? y0 + 2 : 0, x3 = x1 < w ? x1 - 2 : w, y3 = y1 < h ? y1 - 2 : h;
+    const ring = edge(x2, y2, x3, y3), g = ring.filter(o => greenness(p, o) > 40);
+    if (g.length > ring.length * 0.4)
+      return { green: true, level: median(g.map(o => greenness(p, o))), x0: x2, y0: y2, x1: x3, y1: y3 };
+  }
+  const ring = edge(0, 0, w, h);
+  return { green: false, color: [0, 1, 2].map(c => median(ring.map(o => p[o + c]))) };
+}
+
+function applyKey(p, w, h, k) {
+  if (k.green) {
+    const lo = k.level * 0.2, hi = k.level * 0.65;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      if (x < k.x0 || x >= k.x1 || y < k.y0 || y >= k.y1) { p[o + 3] = 0; continue; }
+      const g = greenness(p, o);
+      if (g > 0) p[o + 1] -= g;                // убираем зелёный отсвет по краям
+      p[o + 3] = g <= lo ? 255 : g >= hi ? 0 : 255 * (hi - g) / (hi - lo);
+    }
+  } else {
+    const [kr, kg, kb] = k.color;
+    for (let o = 0; o < p.length; o += 4) {
+      const d = Math.hypot(p[o] - kr, p[o + 1] - kg, p[o + 2] - kb);
+      p[o + 3] = d <= 60 ? 0 : d >= 120 ? 255 : 255 * (d - 60) / 60;
+    }
+  }
+}
+
+function keyDraw(cx, f, dx, dy, dw, dh) {
+  if (!cx.tmp || cx.tmp.width !== dw || cx.tmp.height !== dh) {
+    cx.tmp = new OffscreenCanvas(dw, dh);
+    cx.tctx = cx.tmp.getContext('2d', { willReadFrequently: true });
+  }
+  const t = cx.tctx; t.drawImage(f, 0, 0, dw, dh);
+  const img = t.getImageData(0, 0, dw, dh);
+  // пока зелёный фон не найден (например, баннер начинается из затемнения), проверяем следующие кадры
+  if (!cx.key || !cx.key.green) {
+    const k = detectBackground(img.data, dw, dh);
+    if (k.green || !cx.key) cx.key = k;
+  }
+  applyKey(img.data, dw, dh, cx.key);
+  t.putImageData(img, 0, 0);
+  cx.ctx.drawImage(cx.tmp, dx, dy);
+}
+
+async function feedVideo(src, start, end, base, cx, ban) {
+  const what = ban ? 'баннер' : 'часть видео';
+  const info = await loadMp4Info(src);
+  const vt = info.tracks.find(t => t.handler === 'vide');
+  const { w, h, description, codec } = getVideoConfig(info, vt);
+  const { s, e } = cutTrack(vt, start, end);
+  let sum = 0; for (let i = s; i < e; i++) sum += vt.dur[i];
+  const frameUs = sum / (e - s) / vt.timescale * 1e6;
+  const dcfg = { codec, description, codedWidth: w, codedHeight: h };
+  const supported = async c => (await VideoDecoder.isConfigSupported(c).catch(() => ({}))).supported;
+  if (!await supported(dcfg)) throw new Error(`браузер не может декодировать ${what} (${codec}, ${w}×${h})`);
+  const soft = { ...dcfg, hardwareAcceleration: 'prefer-software' };
+  const configs = [dcfg, await supported(soft) ? soft : dcfg, dcfg];
+  const sc = Math.min(TT_W / w, TT_H / h), dw = Math.round(w * sc), dh = Math.round(h * sc);
+  const dx = (TT_W - dw) >> 1, dy = (TT_H - dh) >> 1, sUs = start * 1e6, eUs = end * 1e6;
+
+  if (ban) {                               // стоп-кадр: копия того, что сейчас на холсте
+    if (!cx.still) cx.still = new OffscreenCanvas(TT_W, TT_H);
+    cx.still.getContext('2d').drawImage(cx.canvas, 0, 0);
+  }
+
+  let done = -Infinity, failure = null;    // done — время последнего уже закодированного кадра
+  for (let attempt = 0; attempt < configs.length && !cx.fatal; attempt++) {
+    failure = null;
+    const dec = new VideoDecoder({
+      output: f => {
+        try {
+          const ts = f.timestamp;
+          if (!cx.fatal && ts > done && ts >= sUs - frameUs / 2 && ts < eUs) {
+            cx.ctx.fillStyle = '#000'; cx.ctx.fillRect(0, 0, TT_W, TT_H);
+            if (ban) { cx.ctx.drawImage(cx.still, 0, 0); keyDraw(cx, f, dx, dy, dw, dh); }
+            else cx.ctx.drawImage(f, dx, dy, dw, dh);
+            const vf = new VideoFrame(cx.canvas, { timestamp: Math.max(base, Math.round(base + ts - sUs)), duration: Math.round(f.duration || frameUs) });
+            cx.enc.encode(vf, { keyFrame: cx.first || cx.n % cx.keyInt === 0 });
+            vf.close(); cx.first = false; cx.n++; done = ts;
+          }
+        } catch (err) { cx.fatal = err; } finally { f.close(); }
+      },
+      error: err => { failure = err; },
+    });
+    try {
+      dec.configure(configs[attempt]);
+      for (let i = s; i < e && !cx.fatal && !failure; i++) {
+        while (!cx.fatal && !failure && (cx.enc.encodeQueueSize > 4 || dec.decodeQueueSize > 8)) await sleep(4);
+        const buf = await src.slice(vt.pos[i], vt.pos[i] + vt.size[i]).arrayBuffer();
+        if (failure || dec.state !== 'configured') break;   // декодер упал, пока читали файл
+        dec.decode(new EncodedVideoChunk({ type: (!vt.sync || vt.sync[i]) ? 'key' : 'delta', timestamp: Math.round((vt.dts[i] + vt.cto[i] - vt.m0) * 1e6 / vt.timescale), data: buf }));
+        if (cx.onTick && (i - s) % 5 === 0) cx.onTick(base / 1e6 + (i - s) / (e - s) * (end - start));
+      }
+      if (!cx.fatal && !failure) await dec.flush();
+    } catch (err) { failure = failure || err; }
+    try { dec.close(); } catch (_) {}
+    if (!failure) return;
+    console.warn('декодер: попытка', attempt + 1, failure);
+    await sleep(500);
+    while (document.hidden) await sleep(1000);   // в фоне Android отбирает декодер — ждём возвращения
+  }
+  if (failure && !cx.fatal) cx.fatal = new Error(`не декодируется ${what} (${codec}, ${w}×${h}): ${failure.name}: ${failure.message}`);
+}
+
+async function addBanner(part, banner, onProgress, first = BANNER_EVERY) {
+  if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined')
+    throw new Error('браузер не поддерживает WebCodecs — открой в свежем Chrome');
+  const pi = await loadMp4Info(part), bi = await loadMp4Info(banner);
+  const T = (i, h) => i.tracks.find(t => t.handler === h);
+  const pv = T(pi, 'vide'), bv = T(bi, 'vide');
+  if (!pv || !bv) throw new Error('в части или в баннере нет видео');
+  const dur = t => t.dur.reduce((a, b) => a + b, 0) / t.timescale;
+  const D = dur(pv), B = dur(bv);
+  const pieces = [];
+  let from = 0;
+  for (let at = first; at < D - 0.05; at += BANNER_EVERY) {
+    pieces.push({ a: from, b: at }, { ban: true, a: 0, b: B });
+    from = at;
+  }
+  if (!pieces.length) return part;                       // часть короче момента показа
+  pieces.push({ a: from, b: D });
+  const totalSec = pieces.reduce((x, p) => x + p.b - p.a, 0);
+
+  const fps = Math.min(60, Math.max(10, pv.size.length / D));
+  const ecfg = await pickEncoderConfig(fps);
+  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(TT_W, TT_H) : Object.assign(document.createElement('canvas'), { width: TT_W, height: TT_H });
+  const chunks = []; let encDesc = null;
+  const cx = { canvas, ctx: canvas.getContext('2d'), fatal: null, first: true, n: 0, keyInt: Math.round(fps * 2) };
+  cx.ctx.imageSmoothingQuality = 'high';
+  cx.enc = new VideoEncoder({
+    output: (chunk, meta) => {
+      const d0 = meta && meta.decoderConfig && meta.decoderConfig.description;
+      if (d0) encDesc = new Uint8Array(d0 instanceof ArrayBuffer ? d0.slice(0) : d0.buffer.slice(d0.byteOffset, d0.byteOffset + d0.byteLength));
+      const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d);
+      chunks.push({ d, ts: chunk.timestamp, dur: chunk.duration || 1e6 / fps, key: chunk.type === 'key' });
+    },
+    error: err => { cx.fatal = err; },
+  });
+  cx.enc.configure(ecfg);
+  cx.onTick = sec => onProgress && onProgress(Math.min(0.98, sec / totalSec));
+
+  let base = 0;
+  for (const p of pieces) {
+    await feedVideo(p.ban ? banner : part, p.a, p.b, base, cx, p.ban);
+    if (cx.fatal) break;
+    base += (p.b - p.a) * 1e6;
+  }
+  if (!cx.fatal) await cx.enc.flush().catch(err => { cx.fatal = err; });
+  try { cx.enc.close(); } catch (_) {}
+  if (cx.fatal) throw new Error('ошибка кодирования: ' + (cx.fatal.message || cx.fatal));
+  if (!chunks.length || !encDesc) throw new Error('не получилось закодировать видео');
+
+  const segDurMv = Math.round(totalSec * pi.mvTimescale);
+  const out = [makeTikTokVideoTrak(pi, pv, encDesc, chunks, segDurMv)];
+  const partSound = await decodeSound(part), bannerSound = await decodeSound(banner);
+  if (partSound || bannerSound) {
+    const sound = await encodeSound(buildTimeline(pieces, partSound, bannerSound));
+    const vdv = new DataView(pi.u8.buffer), th = kid(pi.u8, pv.trak, 'tkhd');
+    const videoId = vdv.getUint32(th.body + (pi.u8[th.body] === 1 ? 20 : 12));
+    out.push(makeAacTrak(sound, videoId + 1, segDurMv));
+  }
+  return assembleMp4(pi, out, segDurMv, 'video/mp4');
+}
+
+function renderResults() {
+  const list = document.getElementById('results-list');
+  list.innerHTML = '';
+  results.forEach(r => addResultItem(r.name, r.url, r.size));
+}
+
+document.getElementById('bn-btn').addEventListener('click', () => {
+  if (job) { toast('Дождись конца обработки', true); return; }
+  if (!results.length) { toast('Сначала нарежь видео', true); return; }
+  document.getElementById('bn-input').click();
+});
+document.getElementById('bn-input').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !results.length || job) return;
+  const first = Number(document.getElementById('bn-first').value);
+  if (!(first >= 1)) { toast('Укажи секунду первого показа (от 1)', true); return; }
+  results.forEach(r => { r.bn = false; });
+  setJob({ type: 'banner', first });
+  await dbPut('banner', f);
+  for (let i = 0; i < results.length; i++) await saveResult(i);
+  runBanner(f, first);
+});
+
+async function runBanner(f, first) {
+  const btns = ['bn-btn', 'dl-all-btn', 'zip-btn', 'own-btn'].map(id => document.getElementById(id));
+  const st = document.getElementById('bn-status');
+  let skipped = 0;
+  btns.push(document.getElementById('cut-btn'));
+  btns.forEach(b => b.disabled = true);
+  try {
+    for (let i = 0; i < results.length; i++) {
+      if (results[i].bn) { if (results[i].blob === results[i].orig.blob) skipped++; continue; }   // уже готова
+      const r = results[i], o = r.orig || (r.orig = { name: r.name, url: r.url, size: r.size, blob: r.blob });
+      const label = `Баннер: часть ${i + 1}/${results.length}`;
+      st.textContent = label + '…';
+      await sleep(0);
+      const blob = await addBanner(o.blob, f, p => { st.textContent = `${label} — ${Math.round(p * 100)}%`; }, first);
+      if (r.url !== o.url) URL.revokeObjectURL(r.url);
+      const same = blob === o.blob;
+      if (same) skipped++;
+      r.blob = blob; r.url = same ? o.url : URL.createObjectURL(blob); r.size = blob.size;
+      r.name = same ? o.name : o.name.replace(/\.[^.]+$/, '') + '_banner.mp4';
+      renderResults();
+      r.bn = true;
+      await saveResult(i);
+    }
+    st.textContent = skipped
+      ? `Готово. Без баннера частей: ${skipped} из ${results.length} — они не длиннее ${first} с. Уменьши секунду первого показа.`
+      : 'Баннер вставлен во все части ✓';
+    toast('Готово ✓');
+  } catch (err) {
+    console.error(err); st.textContent = 'Ошибка: ' + err.message; toast('Ошибка: ' + err.message, true);
+  } finally { setJob(null); btns.forEach(b => b.disabled = false); }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+function fmtTime(s) {
+  if (!isFinite(s)) return '—';
+  const m = Math.floor(s / 60);
+  const ss = (s % 60).toFixed(0).padStart(2, '0');
+  return `${m}:${ss}`;
+}
+function fmtTimecode(s) {
+  if (!isFinite(s)) return '0:00.000';
+  const m  = Math.floor(s / 60);
+  const se = (s % 60).toFixed(3).padStart(6, '0');
+  return `${m}:${se}`;
+}
+function parseTimecode(str) {
+  // accepts: 1:23.456  |  83.456  |  1:23  |  83
+  str = str.trim();
+  const colonMatch = str.match(/^(\d+):(\d+(?:\.\d+)?)$/);
+  if (colonMatch) {
+    return parseInt(colonMatch[1]) * 60 + parseFloat(colonMatch[2]);
+  }
+  const num = parseFloat(str);
+  return isNaN(num) ? null : num;
+}
+function fmtSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / 1048576).toFixed(1) + ' MB';
+}
+function getExt(name) {
+  const parts = name.split('.');
+  return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : 'mp4';
+}
+function sanitizeName(s) {
+  return s.replace(/[^a-zA-Zа-яА-ЯёЁ0-9_\-\s]/g, '').replace(/\s+/g, '_').slice(0, 60) || 'segment';
+}
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function sleep(ms) {
+  if (!document.hidden || ms > 100) return new Promise(r => setTimeout(r, ms));
+  return new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
+}
+function pluralRu(n) {
+  if (n % 10 === 1 && n % 100 !== 11) return '';
+  if ([2,3,4].includes(n % 10) && ![12,13,14].includes(n % 100)) return 'а';
+  return 'ов';
+}
+
+function setStatus(msg) { document.getElementById('status').textContent = msg; }
+function setProgress(val, show = true) {
+  const wrap = document.getElementById('prog-wrap');
+  const bar  = document.getElementById('prog-bar');
+  wrap.style.display = show ? '' : 'none';
+  bar.style.width = (Math.min(1, val) * 100) + '%';
+}
+
+let toastTimer;
+function toast(msg, err = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.className = '', 2800);
+}
+
+// высота нижней панели → отступ страницы, чтобы ничего не пряталось под кнопкой
+(function () {
+  const bar = document.getElementById('actions');
+  const upd = () => document.documentElement.style.setProperty('--actions-h', bar.offsetHeight + 'px');
+  if (window.ResizeObserver) new ResizeObserver(upd).observe(bar);
+  window.addEventListener('resize', upd); upd();
+})();
+
+// ── Boot ──────────────────────────────────────────────────────────────────
+document.getElementById('tt-mode').addEventListener('change', saveState);
+document.getElementById('bn-first').addEventListener('change', saveState);
+setStatus('Готово. Загрузи видео.');
+restore();
+</script>
+</body>
+</html>
